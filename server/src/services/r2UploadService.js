@@ -1,4 +1,11 @@
-import { S3Client, PutObjectCommand, HeadBucketCommand } from "@aws-sdk/client-s3";
+import {
+  S3Client,
+  PutObjectCommand,
+  HeadBucketCommand,
+  ListObjectsV2Command,
+  CopyObjectCommand,
+  DeleteObjectCommand,
+} from "@aws-sdk/client-s3";
 import sharp from "sharp";
 import path from "path";
 import fs from "fs";
@@ -209,6 +216,304 @@ export async function optimizeAndUploadImage(buffer, originalName = "image.jpg")
     originalSizeKb,
     optimizedSizeKb,
     storage: "Local Storage Fallback",
+  };
+}
+
+/**
+ * Executes an R2 S3Client operation with automatic fallback to R2_CONFIG on failure.
+ */
+async function executeWithR2Fallback(operation) {
+  const primaryConfig = getResolvedR2Config();
+  const primaryClient = createR2Client(primaryConfig);
+  try {
+    return await operation(primaryClient, primaryConfig);
+  } catch (err) {
+    console.warn(`[Cloudflare R2 Operation Warning]: ${err.message}. Retrying with R2_CONFIG...`);
+    const fallbackClient = createR2Client(R2_CONFIG);
+    return await operation(fallbackClient, R2_CONFIG);
+  }
+}
+
+/**
+ * Normalizes a key or URL into a safe R2 object key under uploads/ or trash/.
+ */
+export function extractMediaKey(keyOrUrl) {
+  if (!keyOrUrl || typeof keyOrUrl !== "string") return null;
+  let cleaned = keyOrUrl.trim().split("?")[0].split("#")[0];
+
+  if (cleaned.includes("/uploads/")) {
+    cleaned = `uploads/${cleaned.split("/uploads/").pop()}`;
+  } else if (cleaned.includes("/trash/")) {
+    cleaned = `trash/${cleaned.split("/trash/").pop()}`;
+  } else {
+    cleaned = cleaned.replace(/^\/+/, "");
+  }
+
+  if (cleaned.includes("..") || (!cleaned.startsWith("uploads/") && !cleaned.startsWith("trash/"))) {
+    return null;
+  }
+
+  return cleaned;
+}
+
+async function listR2Prefix(client, cfg, prefix) {
+  const items = [];
+  let continuationToken = undefined;
+
+  do {
+    const res = await client.send(
+      new ListObjectsV2Command({
+        Bucket: cfg.bucketName,
+        Prefix: prefix,
+        MaxKeys: 500,
+        ContinuationToken: continuationToken,
+      })
+    );
+
+    for (const obj of res.Contents || []) {
+      if (!obj.Key || obj.Key.endsWith("/") || !obj.Size) continue;
+      const filename = obj.Key.split("/").pop();
+      items.push({
+        key: obj.Key,
+        filename,
+        url: `${cfg.publicDomain}/${obj.Key}`,
+        sizeKb: Math.max(1, Math.round(obj.Size / 1024)),
+        lastModified: obj.LastModified ? new Date(obj.LastModified).toISOString() : new Date().toISOString(),
+        storage: "Cloudflare R2",
+      });
+    }
+
+    continuationToken = res.IsTruncated ? res.NextContinuationToken : undefined;
+  } while (continuationToken);
+
+  return items;
+}
+
+function listLocalMediaDir(subDir, prefix) {
+  const targetDir = path.join(__dirname, `../../public/${subDir}`);
+  if (!fs.existsSync(targetDir)) return [];
+
+  const serverBase = (process.env.BACKEND_URL || process.env.SERVER_URL || "").replace(/\/$/, "");
+  const files = fs.readdirSync(targetDir);
+  const items = [];
+
+  for (const fname of files) {
+    const fullPath = path.join(targetDir, fname);
+    try {
+      const stat = fs.statSync(fullPath);
+      if (!stat.isFile()) continue;
+      items.push({
+        key: `${prefix}${fname}`,
+        filename: fname,
+        url: serverBase ? `${serverBase}/${prefix}${fname}` : `/${prefix}${fname}`,
+        sizeKb: Math.max(1, Math.round(stat.size / 1024)),
+        lastModified: stat.mtime.toISOString(),
+        storage: "Local Storage",
+      });
+    } catch (e) {}
+  }
+
+  return items;
+}
+
+/**
+ * Lists all active gallery images (uploads/) and recycle bin images (trash/).
+ */
+export async function listMediaLibrary() {
+  let r2Gallery = [];
+  let r2Trash = [];
+
+  try {
+    const result = await executeWithR2Fallback(async (client, cfg) => {
+      const [g, t] = await Promise.all([
+        listR2Prefix(client, cfg, "uploads/"),
+        listR2Prefix(client, cfg, "trash/"),
+      ]);
+      return { g, t };
+    });
+    r2Gallery = result.g;
+    r2Trash = result.t;
+  } catch (err) {
+    console.warn("[Media Gallery] R2 listing failed:", err.message);
+  }
+
+  const localGallery = listLocalMediaDir("uploads", "uploads/");
+  const localTrash = listLocalMediaDir("trash", "trash/");
+
+  const mergeUnique = (r2Items, localItems) => {
+    const map = new Map();
+    for (const item of [...r2Items, ...localItems]) {
+      if (!map.has(item.key)) {
+        map.set(item.key, item);
+      }
+    }
+    return Array.from(map.values()).sort(
+      (a, b) => new Date(b.lastModified).getTime() - new Date(a.lastModified).getTime()
+    );
+  };
+
+  return {
+    gallery: mergeUnique(r2Gallery, localGallery),
+    recycleBin: mergeUnique(r2Trash, localTrash),
+  };
+}
+
+/**
+ * Soft-deletes an image by moving it from uploads/ to trash/ in Cloudflare R2 (and local if exists).
+ */
+export async function moveMediaToTrash(keyOrUrl) {
+  const sourceKey = extractMediaKey(keyOrUrl);
+  if (!sourceKey || !sourceKey.startsWith("uploads/")) {
+    throw new Error("Invalid media key for moving to recycle bin.");
+  }
+
+  const filename = sourceKey.replace(/^uploads\//, "");
+  const destKey = `trash/${filename}`;
+  let movedRemote = false;
+  let movedLocal = false;
+
+  try {
+    await executeWithR2Fallback(async (client, cfg) => {
+      const encodedSource = `${cfg.bucketName}/${sourceKey.split("/").map(encodeURIComponent).join("/")}`;
+      await client.send(
+        new CopyObjectCommand({
+          Bucket: cfg.bucketName,
+          CopySource: encodedSource,
+          Key: destKey,
+          MetadataDirective: "COPY",
+        })
+      );
+      await client.send(
+        new DeleteObjectCommand({
+          Bucket: cfg.bucketName,
+          Key: sourceKey,
+        })
+      );
+    });
+    movedRemote = true;
+  } catch (err) {
+    console.warn("[Media Trash] R2 move warning:", err.message);
+  }
+
+  // Handle local fallback file if present
+  const localSrc = path.join(__dirname, "../../public/uploads", filename);
+  if (fs.existsSync(localSrc)) {
+    const trashDir = path.join(__dirname, "../../public/trash");
+    if (!fs.existsSync(trashDir)) fs.mkdirSync(trashDir, { recursive: true });
+    fs.renameSync(localSrc, path.join(trashDir, filename));
+    movedLocal = true;
+  }
+
+  if (!movedRemote && !movedLocal) {
+    throw new Error("Image could not be found in Cloudflare R2 or local storage.");
+  }
+
+  const cfg = getResolvedR2Config();
+  return {
+    success: true,
+    sourceKey,
+    movedKey: destKey,
+    url: `${cfg.publicDomain}/${destKey}`,
+  };
+}
+
+/**
+ * Restores an image from trash/ back to uploads/ in Cloudflare R2 (and local if exists).
+ */
+export async function restoreMediaFromTrash(keyOrUrl) {
+  const sourceKey = extractMediaKey(keyOrUrl);
+  if (!sourceKey || !sourceKey.startsWith("trash/")) {
+    throw new Error("Invalid recycle bin key for restore.");
+  }
+
+  const filename = sourceKey.replace(/^trash\//, "");
+  const destKey = `uploads/${filename}`;
+  let restoredRemote = false;
+  let restoredLocal = false;
+
+  try {
+    await executeWithR2Fallback(async (client, cfg) => {
+      const encodedSource = `${cfg.bucketName}/${sourceKey.split("/").map(encodeURIComponent).join("/")}`;
+      await client.send(
+        new CopyObjectCommand({
+          Bucket: cfg.bucketName,
+          CopySource: encodedSource,
+          Key: destKey,
+          MetadataDirective: "COPY",
+        })
+      );
+      await client.send(
+        new DeleteObjectCommand({
+          Bucket: cfg.bucketName,
+          Key: sourceKey,
+        })
+      );
+    });
+    restoredRemote = true;
+  } catch (err) {
+    console.warn("[Media Restore] R2 restore warning:", err.message);
+  }
+
+  const localSrc = path.join(__dirname, "../../public/trash", filename);
+  if (fs.existsSync(localSrc)) {
+    const uploadsDir = path.join(__dirname, "../../public/uploads");
+    if (!fs.existsSync(uploadsDir)) fs.mkdirSync(uploadsDir, { recursive: true });
+    fs.renameSync(localSrc, path.join(uploadsDir, filename));
+    restoredLocal = true;
+  }
+
+  if (!restoredRemote && !restoredLocal) {
+    throw new Error("Recycle bin item not found in Cloudflare R2 or local storage.");
+  }
+
+  const cfg = getResolvedR2Config();
+  return {
+    success: true,
+    sourceKey,
+    restoredKey: destKey,
+    url: `${cfg.publicDomain}/${destKey}`,
+  };
+}
+
+/**
+ * Permanently deletes an image from Cloudflare R2 (and local disk if present).
+ */
+export async function deleteMediaPermanently(keyOrUrl) {
+  const targetKey = extractMediaKey(keyOrUrl);
+  if (!targetKey) {
+    throw new Error("Invalid media key for permanent deletion.");
+  }
+
+  let deletedRemote = false;
+  let deletedLocal = false;
+
+  try {
+    await executeWithR2Fallback(async (client, cfg) => {
+      await client.send(
+        new DeleteObjectCommand({
+          Bucket: cfg.bucketName,
+          Key: targetKey,
+        })
+      );
+    });
+    deletedRemote = true;
+  } catch (err) {
+    console.warn("[Media Permanent Delete] R2 delete warning:", err.message);
+  }
+
+  const localPath = path.join(__dirname, "../../public", targetKey);
+  if (fs.existsSync(localPath)) {
+    fs.unlinkSync(localPath);
+    deletedLocal = true;
+  }
+
+  if (!deletedRemote && !deletedLocal) {
+    throw new Error("Failed to permanently remove file from R2 storage.");
+  }
+
+  return {
+    success: true,
+    deletedKey: targetKey,
   };
 }
 

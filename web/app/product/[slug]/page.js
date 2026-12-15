@@ -187,7 +187,7 @@ export default async function ProductPage({ params }) {
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 lg:gap-10 items-start">
           {/* Gallery Column */}
           <div className="lg:col-span-7">
-            <ProductGallery images={product.images} name={product.name} />
+            <ProductGallery images={product.images} name={product.name} productId={product.id} />
           </div>
 
           {/* Details Column */}

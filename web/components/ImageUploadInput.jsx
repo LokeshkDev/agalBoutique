@@ -1,8 +1,10 @@
 "use client";
 
 import { useState } from "react";
-import { UploadSimple, CheckCircle, Spinner, Image as ImageIcon, Trash, X } from "@phosphor-icons/react";
+import { UploadSimple, CheckCircle, Spinner, Images, Trash, X, MagnifyingGlassPlus } from "@phosphor-icons/react";
 import { adminUploadImage, getResolvedImageUrl } from "@/lib/api";
+import MediaGalleryModal from "@/components/MediaGalleryModal";
+import ImageZoomModal from "@/components/ImageZoomModal";
 
 export default function ImageUploadInput({
   label = "Image",
@@ -15,6 +17,8 @@ export default function ImageUploadInput({
   const [uploading, setUploading] = useState(false);
   const [uploadStats, setUploadStats] = useState(null);
   const [error, setError] = useState("");
+  const [galleryOpen, setGalleryOpen] = useState(false);
+  const [zoomOpen, setZoomOpen] = useState(false);
 
   const handleFileChange = async (e) => {
     const file = e.target.files?.[0];
@@ -62,9 +66,9 @@ export default function ImageUploadInput({
       </div>
 
       <div className="space-y-2">
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           {/* Direct File Input Button */}
-          <label className="flex items-center gap-2 px-3 py-2 bg-plum/10 text-plum hover:bg-plum/20 rounded-lg text-xs font-bold cursor-pointer transition-colors shrink-0">
+          <label className="flex items-center gap-1.5 px-3 py-2 bg-plum/10 text-plum hover:bg-plum/20 rounded-lg text-xs font-bold cursor-pointer transition-colors shrink-0">
             {uploading ? (
               <>
                 <Spinner size={16} className="animate-spin" />
@@ -84,6 +88,17 @@ export default function ImageUploadInput({
               className="hidden"
             />
           </label>
+
+          {/* Use Gallery Button (Opens 80% Modal with R2 Gallery & Recycle Bin) */}
+          <button
+            type="button"
+            onClick={() => setGalleryOpen(true)}
+            className="flex items-center gap-1.5 px-3 py-2 bg-purple-50 text-plum hover:bg-purple-100 border border-purple-200 rounded-lg text-xs font-bold cursor-pointer transition-colors shrink-0"
+            title="Select from existing Cloudflare R2 Gallery or Recycle Bin"
+          >
+            <Images size={16} weight="bold" />
+            <span>Use Gallery</span>
+          </button>
 
           <span className="text-[11px] text-gray-400 font-medium">OR paste URL</span>
 
@@ -147,18 +162,28 @@ export default function ImageUploadInput({
           </div>
         )}
 
-        {/* Image Preview with Delete Option */}
+        {/* Image Preview with Zoom & Delete Option */}
         {value && (
           <div className="flex items-center justify-between gap-3 p-2 bg-gray-50 border border-gray-200 rounded-lg">
             <div className="flex items-center gap-3 overflow-hidden">
-              <img
-                src={getResolvedImageUrl(value)}
-                alt="Preview"
-                className="w-12 h-12 object-cover rounded bg-white border border-gray-200 shrink-0"
-                onError={(e) => {
-                  e.target.style.display = "none";
-                }}
-              />
+              <button
+                type="button"
+                onClick={() => setZoomOpen(true)}
+                className="relative w-12 h-12 rounded bg-white border border-gray-200 shrink-0 overflow-hidden group cursor-zoom-in"
+                title="Click to zoom image"
+              >
+                <img
+                  src={getResolvedImageUrl(value)}
+                  alt="Preview"
+                  className="w-full h-full object-cover"
+                  onError={(e) => {
+                    e.target.style.display = "none";
+                  }}
+                />
+                <span className="absolute inset-0 bg-black/35 opacity-0 group-hover:opacity-100 flex items-center justify-center text-white transition-opacity">
+                  <MagnifyingGlassPlus size={14} weight="bold" />
+                </span>
+              </button>
               <div className="truncate text-[11px]">
                 <span className="font-semibold text-gray-700 block">Current Image URL:</span>
                 <span className="text-gray-500 font-mono truncate block">{value}</span>
@@ -177,6 +202,26 @@ export default function ImageUploadInput({
           </div>
         )}
       </div>
+
+      {/* 80% Screen Media Gallery & Recycle Bin Modal */}
+      <MediaGalleryModal
+        open={galleryOpen}
+        onClose={() => setGalleryOpen(false)}
+        currentUrl={value ? getResolvedImageUrl(value) : ""}
+        onSelectImage={(selectedUrl) => {
+          onChange(selectedUrl);
+          setError("");
+          setUploadStats(null);
+        }}
+      />
+
+      {/* Preview Zoom Popup */}
+      <ImageZoomModal
+        open={zoomOpen}
+        onClose={() => setZoomOpen(false)}
+        image={value ? getResolvedImageUrl(value) : null}
+        title={label}
+      />
     </div>
   );
 }

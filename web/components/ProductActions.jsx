@@ -24,6 +24,12 @@ export default function ProductActions({ product }) {
   const [stockAlert, setStockAlert] = useState({ open: false, title: "", message: "" });
 
   const addItem = useCart((s) => s.add);
+  const selectedGalleryImage = useCart((s) => s.selectedImages?.[String(product.id)]);
+  const chosenImage =
+    selectedGalleryImage ||
+    (typeof product.images?.[0] === "string"
+      ? product.images[0]
+      : product.images?.[0]?.url || "/logo.png");
 
   // Find exact matching variant from product sizes matrix
   const matchingVariant = Array.isArray(product.sizes)
@@ -92,7 +98,7 @@ export default function ProductActions({ product }) {
         size: finalSize,
         color: selectedColor || product.colors?.[0] || "",
         qty: 1,
-        image: product.images?.[0]?.url,
+        image: chosenImage,
         images: product.images,
       });
 
@@ -118,7 +124,7 @@ export default function ProductActions({ product }) {
       size: finalSize,
       color: selectedColor || product.colors?.[0] || "",
       qty: qty,
-      image: product.images?.[0]?.url,
+      image: chosenImage,
       images: product.images,
     });
 

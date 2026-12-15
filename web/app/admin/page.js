@@ -47,8 +47,10 @@ import {
   FileText,
   Printer,
   ArrowUpRight,
+  MagnifyingGlassPlus,
 } from "@phosphor-icons/react";
 import ImageUploadInput from "@/components/ImageUploadInput";
+import ImageZoomModal from "@/components/ImageZoomModal";
 import {
   adminLogin,
   adminGetStats,
@@ -470,6 +472,28 @@ export default function AdminPage() {
   const [orders, setOrders] = useState([]);
   const [products, setProducts] = useState([]);
   const [categoriesList, setCategoriesList] = useState([]);
+  const [zoomPreview, setZoomPreview] = useState(null);
+
+  const resolveOrderItemImage = (item) => {
+    if (!item) return "/logo.png";
+    const direct = item.image;
+    if (direct && direct !== "/logo.png") {
+      return normalizeImageUrl(direct);
+    }
+    if (Array.isArray(item.images) && item.images.length > 0) {
+      return normalizeImageUrl(item.images[0]);
+    }
+    const matchedProd = products.find(
+      (p) =>
+        (item.id && String(p.id) === String(item.id)) ||
+        (item.slug && p.slug === item.slug) ||
+        (item.name && p.name?.toLowerCase() === item.name?.toLowerCase())
+    );
+    if (matchedProd?.images?.[0]) {
+      return normalizeImageUrl(matchedProd.images[0]);
+    }
+    return "/logo.png";
+  };
   const [cms, setCms] = useState({
     hero_banner: { title: "", subtitle: "", banner_url: "", button_text: "", button_link: "" },
     announcement_bar: { text: "", enabled: true },
@@ -1913,12 +1937,33 @@ export default function AdminPage() {
                               />
                             </td>
                             <td className="py-3.5 px-4 flex items-center gap-3">
-                              <img
-                                src={normalizeImageUrl(p.images?.[0]) || "/logo.png"}
-                                alt={p.name}
-                                className="w-12 h-14 object-cover rounded-lg bg-gray-100 shrink-0 border border-gray-200"
-                                onError={(e) => { e.currentTarget.src = "/logo.png"; }}
-                              />
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const prodImgs =
+                                    Array.isArray(p.images) && p.images.length > 0
+                                      ? p.images
+                                      : [normalizeImageUrl(p.images?.[0]) || "/logo.png"];
+                                  setZoomPreview({
+                                    images: prodImgs,
+                                    initialIndex: 0,
+                                    title: p.name,
+                                    subtitle: `${p.category}${p.subcategory ? ` · ${p.subcategory}` : ""} · ₹${p.price}`,
+                                  });
+                                }}
+                                className="relative w-12 h-14 rounded-lg bg-gray-100 shrink-0 border border-gray-200 overflow-hidden group cursor-zoom-in"
+                                title="Click to zoom product image"
+                              >
+                                <img
+                                  src={normalizeImageUrl(p.images?.[0]) || "/logo.png"}
+                                  alt={p.name}
+                                  className="w-full h-full object-cover"
+                                  onError={(e) => { e.currentTarget.src = "/logo.png"; }}
+                                />
+                                <span className="absolute inset-0 bg-black/35 opacity-0 group-hover:opacity-100 flex items-center justify-center text-white transition-opacity">
+                                  <MagnifyingGlassPlus size={16} weight="bold" />
+                                </span>
+                              </button>
                               <div>
                                 <div className="font-bold text-sm sm:text-base text-gray-900">{p.name}</div>
                                 <div className="text-xs text-gray-500 font-mono mt-0.5">ID: {p.id}</div>
@@ -2436,15 +2481,48 @@ export default function AdminPage() {
 
                           <div>
                             <div className="font-bold text-gray-500 mb-1.5 uppercase tracking-wider text-xs">Items Summary ({o.items?.length || 0})</div>
-                            <div className="space-y-1.5">
-                              {o.items?.slice(0, 3).map((item, idx) => (
-                                <div key={idx} className="flex items-center justify-between text-gray-800 text-sm">
-                                  <span className="truncate max-w-[240px] font-medium" title={`${item.name} (${item.size || "Free Size"}${item.color ? `, Color: ${item.color}` : ""})`}>
-                                    {item.name} ({item.size || "Free Size"}{item.color ? ` • ${item.color}` : ""}) × {item.qty}
-                                  </span>
-                                  <span className="font-bold text-gray-900">₹{item.price * item.qty}</span>
-                                </div>
-                              ))}
+                            <div className="space-y-2">
+                              {o.items?.slice(0, 3).map((item, idx) => {
+                                const itemImgUrl = resolveOrderItemImage(item);
+                                return (
+                                  <div key={idx} className="flex items-center justify-between gap-2.5 text-gray-800 text-sm">
+                                    <div className="flex items-center gap-2.5 min-w-0">
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          setZoomPreview({
+                                            image: itemImgUrl,
+                                            title: item.name,
+                                            subtitle: `Order #${o.orderNumber} · Size: ${item.size || "Free Size"}${item.color ? ` · Color: ${item.color}` : ""} · Qty: ${item.qty}`,
+                                          })
+                                        }
+                                        className="relative w-10 h-12 rounded-lg overflow-hidden border border-gray-200 bg-gray-50 shrink-0 group cursor-zoom-in shadow-2xs"
+                                        title="Click to zoom ordered product image"
+                                      >
+                                        <img
+                                          src={itemImgUrl}
+                                          alt={item.name}
+                                          className="w-full h-full object-cover"
+                                          onError={(e) => { e.currentTarget.src = "/logo.png"; }}
+                                        />
+                                        <span className="absolute inset-0 bg-black/35 opacity-0 group-hover:opacity-100 flex items-center justify-center text-white transition-opacity">
+                                          <MagnifyingGlassPlus size={13} weight="bold" />
+                                        </span>
+                                      </button>
+                                      <div className="min-w-0">
+                                        <div className="truncate max-w-[200px] font-semibold text-gray-900 text-xs sm:text-sm" title={item.name}>
+                                          {item.name}
+                                        </div>
+                                        <div className="text-[11px] text-gray-500 font-medium">
+                                          {item.size || "Free Size"}
+                                          {item.color ? ` • ${item.color}` : ""} × {item.qty}
+                                        </div>
+                                      </div>
+                                    </div>
+                                    <span className="font-bold text-gray-900 shrink-0">₹{item.price * item.qty}</span>
+                                  </div>
+                                );
+                              })}
                               {o.items?.length > 3 && (
                                 <div className="text-xs text-plum font-bold cursor-pointer hover:underline mt-1" onClick={() => handleOpenOrderDetails(o)}>
                                   + {o.items.length - 3} more items...
@@ -2838,7 +2916,7 @@ export default function AdminPage() {
                   </div>
 
                   <div className="p-3 bg-white rounded-xl border border-purple-100 text-sm text-purple-900">
-                    <strong>Preview:</strong> &quot;{cms.announcement_bar?.text || "✨ Free Express Delivery across India on orders above ₹999"}&quot;
+                    <strong>Preview:</strong> &quot;{cms.announcement_bar?.text || "Free Express Delivery across India on orders above ₹999"}&quot;
                   </div>
 
                   <button
@@ -5055,30 +5133,49 @@ export default function AdminPage() {
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-gray-100">
-                    {viewingOrder.items?.map((item, idx) => (
-                      <tr key={idx} className="hover:bg-gray-50/60">
-                        <td className="py-3 px-3">
-                          <div className="flex items-center gap-3">
-                            <img
-                              src={normalizeImageUrl(item.image || item.images?.[0]) || "/logo.png"}
-                              alt={item.name}
-                              className="w-11 h-14 object-cover rounded-lg border border-gray-200 shrink-0"
-                              onError={(e) => { e.currentTarget.src = "/logo.png"; }}
-                            />
-                            <div>
-                              <div className="font-bold text-gray-900">{item.name}</div>
-                              <div className="text-xs text-gray-400 font-mono">₹{item.price} each</div>
+                    {viewingOrder.items?.map((item, idx) => {
+                      const itemImgUrl = resolveOrderItemImage(item);
+                      return (
+                        <tr key={idx} className="hover:bg-gray-50/60">
+                          <td className="py-3 px-3">
+                            <div className="flex items-center gap-3">
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setZoomPreview({
+                                    image: itemImgUrl,
+                                    title: item.name,
+                                    subtitle: `Order #${viewingOrder.orderNumber} · Size: ${item.size || "Free"}${item.color ? ` · Color: ${item.color}` : ""} · Qty: ${item.qty}`,
+                                  })
+                                }
+                                className="relative w-11 h-14 rounded-lg border border-gray-200 shrink-0 overflow-hidden group cursor-zoom-in bg-gray-50"
+                                title="Click to zoom product image"
+                              >
+                                <img
+                                  src={itemImgUrl}
+                                  alt={item.name}
+                                  className="w-full h-full object-cover"
+                                  onError={(e) => { e.currentTarget.src = "/logo.png"; }}
+                                />
+                                <span className="absolute inset-0 bg-black/35 opacity-0 group-hover:opacity-100 flex items-center justify-center text-white transition-opacity">
+                                  <MagnifyingGlassPlus size={14} weight="bold" />
+                                </span>
+                              </button>
+                              <div>
+                                <div className="font-bold text-gray-900">{item.name}</div>
+                                <div className="text-xs text-gray-400 font-mono">₹{item.price} each</div>
+                              </div>
                             </div>
-                          </div>
-                        </td>
-                        <td className="py-3 px-3 font-semibold text-gray-700">
-                          <div>Size: <strong>{item.size || "Free"}</strong></div>
-                          {item.color && <div className="text-gray-500 text-xs">Color: {item.color}</div>}
-                        </td>
-                        <td className="py-3 px-3 font-bold text-gray-900">{item.qty}</td>
-                        <td className="py-3 px-3 text-right font-bold text-gray-900">₹{(item.price * item.qty).toLocaleString("en-IN")}</td>
-                      </tr>
-                    ))}
+                          </td>
+                          <td className="py-3 px-3 font-semibold text-gray-700">
+                            <div>Size: <strong>{item.size || "Free"}</strong></div>
+                            {item.color && <div className="text-gray-500 text-xs">Color: {item.color}</div>}
+                          </td>
+                          <td className="py-3 px-3 font-bold text-gray-900">{item.qty}</td>
+                          <td className="py-3 px-3 text-right font-bold text-gray-900">₹{(item.price * item.qty).toLocaleString("en-IN")}</td>
+                        </tr>
+                      );
+                    })}
                   </tbody>
                 </table>
               </div>
@@ -5568,6 +5665,16 @@ export default function AdminPage() {
           </div>
         </div>
       )}
+      {/* Image Zoom Lightbox Modal for Orders & Products */}
+      <ImageZoomModal
+        open={Boolean(zoomPreview)}
+        onClose={() => setZoomPreview(null)}
+        image={zoomPreview?.image || null}
+        images={zoomPreview?.images || null}
+        initialIndex={zoomPreview?.initialIndex || 0}
+        title={zoomPreview?.title || ""}
+        subtitle={zoomPreview?.subtitle || ""}
+      />
     </div>
   );
 }

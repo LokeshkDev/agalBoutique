@@ -1,5 +1,12 @@
 import multer from "multer";
-import { optimizeAndUploadImage, testR2Connection } from "../services/r2UploadService.js";
+import {
+  optimizeAndUploadImage,
+  testR2Connection,
+  listMediaLibrary,
+  moveMediaToTrash,
+  restoreMediaFromTrash,
+  deleteMediaPermanently,
+} from "../services/r2UploadService.js";
 
 // Multer memory storage (buffer held in memory for Sharp processing)
 const storage = multer.memoryStorage();
@@ -75,6 +82,93 @@ export async function checkUploadStatus(req, res) {
     res.status(500).json({
       success: false,
       error: err.message,
+    });
+  }
+}
+
+// GET /api/admin/upload/gallery
+export async function getMediaGallery(req, res) {
+  try {
+    const data = await listMediaLibrary();
+    res.json({
+      success: true,
+      gallery: data.gallery,
+      recycleBin: data.recycleBin,
+    });
+  } catch (err) {
+    console.error("Error fetching media gallery:", err);
+    res.status(500).json({
+      success: false,
+      message: err.message || "Failed to load media gallery",
+    });
+  }
+}
+
+// POST /api/admin/upload/trash
+export async function trashMediaItem(req, res) {
+  try {
+    const { key, url } = req.body || {};
+    const target = key || url;
+    if (!target) {
+      return res.status(400).json({ success: false, message: "Media key or URL is required" });
+    }
+    const result = await moveMediaToTrash(target);
+    res.json({
+      success: true,
+      message: "Image moved to Recycle Bin",
+      ...result,
+    });
+  } catch (err) {
+    console.error("Error moving image to recycle bin:", err);
+    res.status(400).json({
+      success: false,
+      message: err.message || "Failed to move image to Recycle Bin",
+    });
+  }
+}
+
+// POST /api/admin/upload/restore
+export async function restoreMediaItem(req, res) {
+  try {
+    const { key, url } = req.body || {};
+    const target = key || url;
+    if (!target) {
+      return res.status(400).json({ success: false, message: "Recycle bin media key or URL is required" });
+    }
+    const result = await restoreMediaFromTrash(target);
+    res.json({
+      success: true,
+      message: "Image restored to Gallery",
+      ...result,
+    });
+  } catch (err) {
+    console.error("Error restoring image from recycle bin:", err);
+    res.status(400).json({
+      success: false,
+      message: err.message || "Failed to restore image",
+    });
+  }
+}
+
+// DELETE | POST /api/admin/upload/permanent
+export async function removeMediaPermanently(req, res) {
+  try {
+    const { key, url } = req.body || {};
+    const target = key || url || req.query?.key;
+    if (!target) {
+      return res.status(400).json({ success: false, message: "Media key or URL is required" });
+    }
+    const result = await deleteMediaPermanently(target);
+    res.json({
+      success: true,
+      message: "Image permanently removed from Cloudflare R2",
+      ...result,
+    });
+  } catch (err) {
+    console.error("Error permanently removing image:", err);
+    res.status(500).json({
+      success: false,
+      message: err.message || "Failed to permanently delete image from R2",
     });
   }
 }

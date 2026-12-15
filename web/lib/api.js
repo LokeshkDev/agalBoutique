@@ -320,3 +320,28 @@ export async function adminUploadImage(file) {
     return { success: false, message: err.message || "Failed to upload image" };
   }
 }
+
+export async function adminGetMediaGallery() {
+  return await apiFetch("/admin/upload/gallery");
+}
+
+export async function adminMoveMediaToTrash(keyOrUrl) {
+  return await apiFetch("/admin/upload/trash", {
+    method: "POST",
+    body: JSON.stringify({ key: keyOrUrl, url: keyOrUrl }),
+  });
+}
+
+export async function adminRestoreMediaFromTrash(keyOrUrl) {
+  return await apiFetch("/admin/upload/restore", {
+    method: "POST",
+    body: JSON.stringify({ key: keyOrUrl, url: keyOrUrl }),
+  });
+}
+
+export async function adminDeleteMediaPermanently(keyOrUrl) {
+  return await apiFetch("/admin/upload/permanent", {
+    method: "DELETE",
+    body: JSON.stringify({ key: keyOrUrl, url: keyOrUrl }),
+  });
+}

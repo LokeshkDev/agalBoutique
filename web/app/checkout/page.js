@@ -111,6 +111,7 @@ export default function CheckoutPage() {
   const [pendingOnlineOrder, setPendingOnlineOrder] = useState(null);
 
   // Dynamic Delivery settings from Admin CMS with Online and COD modes
+  const [deliveryLoaded, setDeliveryLoaded] = useState(false);
   const [deliverySettings, setDeliverySettings] = useState({
     standardFee: 79,
     freeThreshold: 999,
@@ -127,52 +128,64 @@ export default function CheckoutPage() {
       additionalItemFee: 35,
       freeThreshold: 1499,
       estimateDays: "4-7 Business Days",
-      enabled: true,
+      enabled: false,
     },
   });
 
   useEffect(() => {
-    getCmsSettings().then((res) => {
-      if (res?.settings?.delivery_settings) {
-        const d = res.settings.delivery_settings;
-        const onlineEnabled = d.online?.enabled !== false;
-        const codEnabled = d.cod?.enabled !== false;
-
-        setDeliverySettings({
-          standardFee: Number(d.standardFee ?? 79),
-          freeThreshold: Number(d.freeThreshold ?? 999),
-          estimateDays: d.estimateDays || "3-5 Business Days",
-          online: {
-            firstItemFee: Number(d.online?.firstItemFee ?? d.standardFee ?? 79),
-            additionalItemFee: Number(d.online?.additionalItemFee ?? 25),
-            freeThreshold: Number(d.online?.freeThreshold ?? d.freeThreshold ?? 999),
-            estimateDays: d.online?.estimateDays || d.estimateDays || "3-5 Business Days",
-            enabled: onlineEnabled,
-          },
-          cod: {
-            firstItemFee: Number(d.cod?.firstItemFee ?? 99),
-            additionalItemFee: Number(d.cod?.additionalItemFee ?? 35),
-            freeThreshold: Number(d.cod?.freeThreshold ?? 1499),
-            estimateDays: d.cod?.estimateDays || "4-7 Business Days",
-            enabled: codEnabled,
-          },
-        });
-
-        // Auto-select payment method if only one option is enabled or if current is disabled
-        if (onlineEnabled && !codEnabled) {
-          setPaymentMethod("online");
-        } else if (!onlineEnabled && codEnabled) {
-          setPaymentMethod("cod");
-        } else if (!onlineEnabled && paymentMethod === "online") {
-          setPaymentMethod(codEnabled ? "cod" : "");
-        } else if (!codEnabled && paymentMethod === "cod") {
-          setPaymentMethod(onlineEnabled ? "online" : "");
-        } else if (!paymentMethod && onlineEnabled) {
-          setPaymentMethod("online");
+    let active = true;
+    getCmsSettings()
+      .then((res) => {
+        if (!active) return;
+        let d = res?.settings?.delivery_settings;
+        if (typeof d === "string") {
+          try {
+            d = JSON.parse(d);
+          } catch (e) {
+            d = null;
+          }
         }
-      }
-    });
-  }, [paymentMethod]);
+        if (d) {
+          const onlineEnabled = d.online?.enabled !== false && d.online?.enabled !== "false";
+          const codEnabled = d.cod?.enabled === true || d.cod?.enabled === "true";
+
+          setDeliverySettings({
+            standardFee: Number(d.standardFee ?? 79),
+            freeThreshold: Number(d.freeThreshold ?? 999),
+            estimateDays: d.estimateDays || "3-5 Business Days",
+            online: {
+              firstItemFee: Number(d.online?.firstItemFee ?? d.standardFee ?? 79),
+              additionalItemFee: Number(d.online?.additionalItemFee ?? 25),
+              freeThreshold: Number(d.online?.freeThreshold ?? d.freeThreshold ?? 999),
+              estimateDays: d.online?.estimateDays || d.estimateDays || "3-5 Business Days",
+              enabled: onlineEnabled,
+            },
+            cod: {
+              firstItemFee: Number(d.cod?.firstItemFee ?? 99),
+              additionalItemFee: Number(d.cod?.additionalItemFee ?? 35),
+              freeThreshold: Number(d.cod?.freeThreshold ?? 1499),
+              estimateDays: d.cod?.estimateDays || "4-7 Business Days",
+              enabled: codEnabled,
+            },
+          });
+
+          setPaymentMethod((prev) => {
+            if (onlineEnabled && !codEnabled) return "online";
+            if (!onlineEnabled && codEnabled) return "cod";
+            if (!onlineEnabled && prev === "online") return codEnabled ? "cod" : "";
+            if (!codEnabled && prev === "cod") return onlineEnabled ? "online" : "";
+            if (!prev && onlineEnabled) return "online";
+            return prev;
+          });
+        }
+      })
+      .finally(() => {
+        if (active) setDeliveryLoaded(true);
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
 
   const totalUnits = items.reduce(
     (sum, item) => sum + (item.qty || item.quantity || 1),
@@ -1122,7 +1135,7 @@ export default function CheckoutPage() {
                 )}
 
                 {/* Option 2: Cash on Delivery (COD) */}
-                {deliverySettings.cod?.enabled !== false && (
+                {deliveryLoaded && deliverySettings.cod?.enabled === true && (
                   <label
                     className={`flex items-start justify-between p-4 rounded-[5px] border transition-all ${
                       isAbroad

@@ -106,7 +106,7 @@ export async function createOrder(req, res) {
         size: item.size || "Free Size",
         color: item.color || "",
         qty: qty,
-        image: product.image || item.image || "/logo.png",
+        image: (item.image && item.image !== "/logo.png") ? item.image : (product.image || "/logo.png"),
         customStitching: item.customStitching || null,
       });
     }

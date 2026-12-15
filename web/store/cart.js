@@ -20,9 +20,17 @@ export const useCart = create(
     (set, get) => ({
       items: getInitialItems(),
       open: false,
+      selectedImages: {},
 
       openCart: () => set({ open: true }),
       closeCart: () => set({ open: false }),
+      setSelectedProductImage: (productId, imageUrl) =>
+        set((s) => ({
+          selectedImages: {
+            ...s.selectedImages,
+            [String(productId)]: imageUrl,
+          },
+        })),
 
       add: (item, openDrawer = true) =>
         set((s) => {
