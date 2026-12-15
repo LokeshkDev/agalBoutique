@@ -119,6 +119,21 @@ export async function sendOrderInvoice(orderNumber, payload = {}) {
   });
 }
 
+// 4b. Razorpay Payment APIs
+export async function createRazorpayOrder(payload) {
+  return await apiFetch("/create-order", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function verifyRazorpayPayment(payload) {
+  return await apiFetch("/verify-payment", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
 // 5. Admin Auth & Management APIs
 export async function adminLogin(username, password) {
   return await apiFetch("/admin/login", {

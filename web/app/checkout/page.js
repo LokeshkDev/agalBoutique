@@ -1,6 +1,7 @@
 "use client";
 
-import { useState } from "react";
+import { useState, useEffect } from "react";
+import Script from "next/script";
 import { useCart } from "@/store/cart";
 import { useShallow } from "zustand/react/shallow";
 import { formatPrice } from "@/lib/format";
@@ -19,10 +20,17 @@ import {
   Money,
   Printer,
   FileText,
+  WarningCircle,
 } from "@phosphor-icons/react";
 
-import { submitOrderToBackend, getCmsSettings, sendOrderInvoice, normalizeImageUrl } from "@/lib/api";
-import { useEffect } from "react";
+import {
+  submitOrderToBackend,
+  createRazorpayOrder,
+  verifyRazorpayPayment,
+  getCmsSettings,
+  sendOrderInvoice,
+  normalizeImageUrl,
+} from "@/lib/api";
 
 const INDIAN_STATES = [
   "Tamil Nadu",
@@ -98,6 +106,9 @@ export default function CheckoutPage() {
   // Payment method: auto-selected to online by default or when only one option is available
   // Delivery charge is dynamically calculated and displayed
   const [paymentMethod, setPaymentMethod] = useState("online");
+  const [isProcessingPayment, setIsProcessingPayment] = useState(false);
+  const [paymentError, setPaymentError] = useState("");
+  const [pendingOnlineOrder, setPendingOnlineOrder] = useState(null);
 
   // Dynamic Delivery settings from Admin CMS with Online and COD modes
   const [deliverySettings, setDeliverySettings] = useState({
@@ -214,9 +225,34 @@ export default function CheckoutPage() {
     }
   };
 
+  const loadRazorpayScript = () => {
+    if (typeof window === "undefined") return Promise.resolve(false);
+    if (window.Razorpay) return Promise.resolve(true);
+
+    return new Promise((resolve) => {
+      const existing = document.querySelector(
+        'script[src="https://checkout.razorpay.com/v1/checkout.js"]'
+      );
+      if (existing) {
+        existing.addEventListener("load", () => resolve(Boolean(window.Razorpay)), { once: true });
+        existing.addEventListener("error", () => resolve(false), { once: true });
+        return;
+      }
+
+      const script = document.createElement("script");
+      script.src = "https://checkout.razorpay.com/v1/checkout.js";
+      script.async = true;
+      script.onload = () => resolve(true);
+      script.onerror = () => resolve(false);
+      document.body.appendChild(script);
+    });
+  };
+
   const handlePlaceOrder = async () => {
+    setPaymentError("");
+
     if (!paymentMethod) {
-      alert("Please select your payment method (Online Payment or Cash on Delivery) to proceed.");
+      setPaymentError("Please select your payment method (Online Payment or Cash on Delivery) to proceed.");
       return;
     }
 
@@ -239,34 +275,190 @@ export default function CheckoutPage() {
       paymentMethod,
     };
 
-    const backendRes = await submitOrderToBackend(payload);
-    const serverOrder = backendRes?.order;
-    const finalOrderNum =
-      backendRes?.orderNumber ||
-      serverOrder?.orderNumber ||
-      "AGAL-" + Math.floor(100000 + Math.random() * 900000);
+    // Cash on Delivery Flow
+    if (paymentMethod === "cod") {
+      setIsProcessingPayment(true);
+      try {
+        const backendRes = await submitOrderToBackend(payload);
+        if (!backendRes?.success) {
+          setPaymentError(backendRes?.message || "Failed to place COD order. Please try again.");
+          return;
+        }
 
-    const calculatedTotal = serverOrder?.totalAmount || serverOrder?.total_amount || total;
+        const serverOrder = backendRes?.order;
+        const finalOrderNum = backendRes?.orderNumber || serverOrder?.orderNumber;
+        const calculatedTotal = serverOrder?.totalAmount || serverOrder?.total_amount || total;
 
-    const completedData = {
-      orderNumber: finalOrderNum,
-      items: orderItems,
-      totalAmount: calculatedTotal,
-      subtotal,
-      shippingFee,
-      address: { ...address },
-      paymentMethod,
-      createdAt: new Date().toISOString(),
-    };
+        const completedData = {
+          orderNumber: finalOrderNum,
+          items: orderItems,
+          totalAmount: calculatedTotal,
+          subtotal,
+          shippingFee,
+          address: { ...address },
+          paymentMethod: "cod",
+          paymentStatus: "pending",
+          createdAt: new Date().toISOString(),
+        };
 
+        try {
+          sessionStorage.setItem(`agal_order_${finalOrderNum}`, JSON.stringify(completedData));
+        } catch (e) {}
+
+        setCompletedOrder(completedData);
+        setOrderNumber(finalOrderNum);
+        setOrderComplete(true);
+        clear();
+      } catch (err) {
+        setPaymentError(err?.message || "Unable to place order right now. Please try again.");
+      } finally {
+        setIsProcessingPayment(false);
+      }
+      return;
+    }
+
+    // Online Payment Flow (Razorpay Standard Web Checkout)
+    const razorpayKeyId = process.env.NEXT_PUBLIC_RAZORPAY_KEY_ID;
+    if (!razorpayKeyId) {
+      setPaymentError("Online payment gateway is not configured. Please try Cash on Delivery or contact support.");
+      return;
+    }
+
+    setIsProcessingPayment(true);
     try {
-      sessionStorage.setItem(`agal_order_${finalOrderNum}`, JSON.stringify(completedData));
-    } catch (e) {}
+      const sdkLoaded = await loadRazorpayScript();
+      if (!sdkLoaded || typeof window.Razorpay === "undefined") {
+        setPaymentError("Unable to load Razorpay Checkout. Please check your internet connection and try again.");
+        setIsProcessingPayment(false);
+        return;
+      }
 
-    setCompletedOrder(completedData);
-    setOrderNumber(finalOrderNum);
-    setOrderComplete(true);
-    clear();
+      // Reuse pending boutique order if retrying same cart & total, otherwise create a new pending order
+      const payloadFingerprint = JSON.stringify({ items: orderItems, address, total });
+      let finalOrderNum = pendingOnlineOrder?.orderNumber;
+      let calculatedTotal = pendingOnlineOrder?.calculatedTotal;
+
+      if (!finalOrderNum || pendingOnlineOrder?.fingerprint !== payloadFingerprint) {
+        const backendRes = await submitOrderToBackend(payload);
+        if (!backendRes?.success) {
+          setPaymentError(backendRes?.message || "Unable to initialize your order. Please try again.");
+          setIsProcessingPayment(false);
+          return;
+        }
+        const serverOrder = backendRes?.order;
+        finalOrderNum = backendRes?.orderNumber || serverOrder?.orderNumber;
+        calculatedTotal = serverOrder?.totalAmount || serverOrder?.total_amount || total;
+        setPendingOnlineOrder({
+          orderNumber: finalOrderNum,
+          calculatedTotal,
+          fingerprint: payloadFingerprint,
+        });
+      }
+
+      const amountInPaise = Math.round(Number(calculatedTotal) * 100);
+      if (!Number.isFinite(amountInPaise) || amountInPaise < 100) {
+        setPaymentError("Order total must be at least ₹1.00 for online payment.");
+        setIsProcessingPayment(false);
+        return;
+      }
+
+      const rzpOrderRes = await createRazorpayOrder({
+        amount: amountInPaise,
+        currency: "INR",
+        receipt: finalOrderNum,
+        orderNumber: finalOrderNum,
+      });
+
+      if (!rzpOrderRes?.success || !rzpOrderRes?.order_id) {
+        setPaymentError(rzpOrderRes?.message || "Failed to create Razorpay payment order. Please try again.");
+        setIsProcessingPayment(false);
+        return;
+      }
+
+      const razorpayOptions = {
+        key: razorpayKeyId,
+        amount: rzpOrderRes.amount,
+        currency: rzpOrderRes.currency || "INR",
+        name: "Agal Boutique",
+        description: `Order #${finalOrderNum}`,
+        order_id: rzpOrderRes.order_id,
+        prefill: {
+          name: address.name,
+          email: address.email || undefined,
+          contact: `${address.phoneCountryCode || "+91"}${address.phone}`,
+        },
+        theme: {
+          color: "#581c87",
+        },
+        modal: {
+          ondismiss: () => {
+            setIsProcessingPayment(false);
+            setPaymentError("Payment cancelled. Click Pay Now to retry or select Cash on Delivery.");
+          },
+        },
+        handler: async (response) => {
+          try {
+            const verifyRes = await verifyRazorpayPayment({
+              razorpay_payment_id: response.razorpay_payment_id,
+              razorpay_order_id: response.razorpay_order_id,
+              razorpay_signature: response.razorpay_signature,
+              orderNumber: finalOrderNum,
+            });
+
+            if (!verifyRes?.success) {
+              setPaymentError(
+                verifyRes?.message ||
+                  "Payment signature verification failed. Please contact support if money was debited."
+              );
+              setIsProcessingPayment(false);
+              return;
+            }
+
+            const completedData = {
+              orderNumber: finalOrderNum,
+              items: orderItems,
+              totalAmount: calculatedTotal,
+              subtotal,
+              shippingFee,
+              address: { ...address },
+              paymentMethod: "online",
+              paymentStatus: "paid",
+              razorpayOrderId: response.razorpay_order_id,
+              razorpayPaymentId: response.razorpay_payment_id,
+              createdAt: new Date().toISOString(),
+            };
+
+            try {
+              sessionStorage.setItem(`agal_order_${finalOrderNum}`, JSON.stringify(completedData));
+            } catch (e) {}
+
+            setPendingOnlineOrder(null);
+            setCompletedOrder(completedData);
+            setOrderNumber(finalOrderNum);
+            setOrderComplete(true);
+            clear();
+          } catch (verifyErr) {
+            setPaymentError("Could not verify payment with server. Please contact support.");
+          } finally {
+            setIsProcessingPayment(false);
+          }
+        },
+      };
+
+      const rzp = new window.Razorpay(razorpayOptions);
+      rzp.on("payment.failed", (failedResp) => {
+        const errDesc =
+          failedResp?.error?.description ||
+          failedResp?.error?.reason ||
+          "Payment failed. Please try again or use another method.";
+        setPaymentError(`Payment failed: ${errDesc}`);
+        setIsProcessingPayment(false);
+      });
+      rzp.open();
+    } catch (err) {
+      setPaymentError(err?.message || "Failed to start payment checkout. Please try again.");
+      setIsProcessingPayment(false);
+    }
   };
 
   const handleStateChange = (e) => {
@@ -522,6 +714,7 @@ export default function CheckoutPage() {
 
   return (
     <div className="max-w-[var(--container)] mx-auto px-4 lg:px-8 py-6 lg:py-10 font-sans">
+      <Script src="https://checkout.razorpay.com/v1/checkout.js" strategy="lazyOnload" />
       {/* Mobile Collapsible Summary Bar */}
       <div className="lg:hidden mb-5 rounded-[5px] bg-[#fcfafc] border border-[#f3e3ee] overflow-hidden">
         <button
@@ -893,7 +1086,10 @@ export default function CheckoutPage() {
                         name="paymentMethod"
                         value="online"
                         checked={paymentMethod === "online"}
-                        onChange={() => setPaymentMethod("online")}
+                        onChange={() => {
+                          setPaymentMethod("online");
+                          setPaymentError("");
+                        }}
                         className="accent-plum mt-0.5"
                       />
                       <div>
@@ -943,7 +1139,12 @@ export default function CheckoutPage() {
                         value="cod"
                         disabled={isAbroad}
                         checked={paymentMethod === "cod"}
-                        onChange={() => !isAbroad && setPaymentMethod("cod")}
+                        onChange={() => {
+                          if (!isAbroad) {
+                            setPaymentMethod("cod");
+                            setPaymentError("");
+                          }
+                        }}
                         className="accent-plum mt-0.5"
                       />
                       <div>
@@ -978,18 +1179,35 @@ export default function CheckoutPage() {
                   </label>
                 )}
 
+                {paymentError && (
+                  <div
+                    role="alert"
+                    className="p-3.5 rounded-[5px] bg-red-50 border border-red-200 text-xs text-red-800 flex items-start gap-2"
+                  >
+                    <WarningCircle size={18} weight="fill" className="text-red-600 shrink-0 mt-0.5" />
+                    <span className="font-semibold leading-relaxed">{paymentError}</span>
+                  </div>
+                )}
+
                 <div className="pt-3">
                   <Button
                     type="button"
                     onClick={handlePlaceOrder}
+                    disabled={isProcessingPayment || (deliverySettings.online?.enabled === false && deliverySettings.cod?.enabled === false)}
                     variant="action"
                     fullWidth
-                    className={`h-12 rounded-[5px] text-sm font-extrabold shadow-sm cursor-pointer ${
+                    className={`h-12 rounded-[5px] text-sm font-extrabold shadow-sm cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed ${
                       !hasSelectedPayment ? "opacity-90" : ""
                     }`}
                   >
-                    {!hasSelectedPayment
+                    {isProcessingPayment
+                      ? paymentMethod === "online"
+                        ? "Processing Razorpay Checkout..."
+                        : "Placing Your Order..."
+                      : !hasSelectedPayment
                       ? `Select Online or COD to Continue · ${formatPrice(subtotal)}`
+                      : paymentMethod === "online"
+                      ? `Pay Now · ${formatPrice(total)}`
                       : `Place Order · ${formatPrice(total)}`}
                   </Button>
                 </div>

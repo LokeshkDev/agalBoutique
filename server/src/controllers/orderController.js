@@ -4,6 +4,20 @@ import { seedProducts } from "../seed/seedData.js";
 // Memory storage for dev mode when DB is not connected
 const inMemoryOrders = [];
 
+export function findInMemoryOrder(identifier) {
+  if (!identifier) return null;
+  return inMemoryOrders.find(
+    (o) => o.orderNumber === identifier || o.razorpayOrderId === identifier
+  ) || null;
+}
+
+export function updateInMemoryOrder(identifier, updates = {}) {
+  const order = findInMemoryOrder(identifier);
+  if (!order) return null;
+  Object.assign(order, updates);
+  return order;
+}
+
 let schemaEnsured = false;
 export async function ensureOrderSchema() {
   if (schemaEnsured || !pool || !isConnected) return;
@@ -158,6 +172,7 @@ export async function createOrder(req, res) {
     const grandTotal = calculatedSubtotal + shippingFee + codFee;
 
     const orderNumber = `AGAL-${Math.floor(100000 + Math.random() * 900000)}`;
+    const initialOrderStatus = isCod ? "confirmed" : "pending";
 
     const orderData = {
       orderNumber,
@@ -171,7 +186,7 @@ export async function createOrder(req, res) {
       totalAmount: grandTotal,
       paymentMethod,
       paymentStatus: "pending",
-      orderStatus: "confirmed",
+      orderStatus: initialOrderStatus,
       items: processedItems,
       createdAt: new Date().toISOString(),
     };
@@ -283,7 +298,7 @@ export async function createOrder(req, res) {
         grandTotal,
         paymentMethod,
         "pending",
-        "confirmed",
+        initialOrderStatus,
         JSON.stringify(processedItems),
       ]
     );
